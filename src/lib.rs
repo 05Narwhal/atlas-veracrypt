@@ -17,6 +17,8 @@ mod cipher;
 mod header;
 mod kdf;
 mod source;
+#[cfg(feature = "test-util")]
+pub mod test_util;
 
 pub use cipher::Cipher;
 pub use header::Family;

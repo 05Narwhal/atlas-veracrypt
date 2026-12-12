@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Julian A. Loy.
+
+//! Volume builders for tests and fuzz targets (feature `test-util`): a TrueCrypt volume (RIPEMD-160, AES-XTS,
+//! 2000 iterations: cheap to derive) whose header body comes from the caller, with the magic and both CRCs
+//! made right, so a fuzzer reaches the header checks and everything behind them.
+
+use crate::cipher::{Cipher, Xts};
+use crate::header::{KEYS_AT, SALT};
+use crate::kdf::{Prf, crc32};
+
+/// The password the builders use.
+pub const PASSWORD: &[u8] = b"atlas-test";
+
+/// A volume of `size` bytes (at least 262,144): `salt` and the encrypted header at 0, the data area from 128 KiB
+/// to `size` - 128 KiB filled with `data` (repeated, not encrypted). `body` is the 448 bytes after the salt before the magic and
+/// CRCs are put in (fields beyond its end are zero); with `sane` the data-area fields of the header are set to the
+/// area itself, otherwise they are what `body` says (a hostile header).
+pub fn truecrypt_volume(salt: &[u8], body: &[u8], data: &[u8], size: usize, sane: bool) -> Vec<u8> {
+    let size = size.max(262_144).next_multiple_of(512);
+    let mut image = vec![0u8; size];
+    for (i, b) in image[131_072..size - 131_072].iter_mut().enumerate() {
+        *b = data.get(i % data.len().max(1)).copied().unwrap_or(0);
+    }
+    let mut h = vec![0u8; 512];
+    for (d, s) in h[..SALT].iter_mut().zip(salt) {
+        *d = *s;
+    }
+    for (d, s) in h[SALT..].iter_mut().zip(body) {
+        *d = *s;
+    }
+    h[64..68].copy_from_slice(b"TRUE");
+    if sane {
+        let area = (size - 262_144) as u64;
+        h[100..108].copy_from_slice(&area.to_be_bytes());
+        h[108..116].copy_from_slice(&131_072u64.to_be_bytes());
+        h[116..124].copy_from_slice(&area.to_be_bytes());
+        h[128..132].copy_from_slice(&512u32.to_be_bytes());
+    }
+    let keys = crc32(&h[KEYS_AT..KEYS_AT + 256]);
+    h[72..76].copy_from_slice(&keys.to_be_bytes());
+    let head = crc32(&h[64..252]);
+    h[252..256].copy_from_slice(&head.to_be_bytes());
+    let mut dk = vec![0u8; 192];
+    Prf::Ripemd160.derive(PASSWORD, &h[..SALT], 2000, &mut dk);
+    if let Some(xts) = Xts::new(&[Cipher::Aes], &[0], &dk[..64]) {
+        xts.encrypt(0, &mut h[SALT..]);
+    }
+    // The data area is `data` as it is: what it decrypts to is noise, which is all a parser test needs.
+    image[..512].copy_from_slice(&h);
+    image
+}
