@@ -160,3 +160,82 @@ fn truecrypt_volumes_open_and_the_hidden_volume_by_its_own_password() {
     assert!(h.info().hidden && boot_signature(&*h), "{:?}", h.info());
     assert_eq!(h.len(), (8 << 20) - 131_072); // the 8 MiB asked for, less the header regions the volume reserves
 }
+
+#[test]
+fn a_huge_pim_is_refused_before_any_work() {
+    let Some(src) = image("c-serpent.hc") else {
+        return;
+    };
+    let v = open(src).unwrap();
+    let c = Credentials {
+        password: PASSWORD,
+        pim: 2_000_000,
+        keyfiles: &[],
+    };
+    let started = std::time::Instant::now();
+    assert!(matches!(
+        v.unlock_source(&c, &Options::default()),
+        Err(atlas_fs_core::error::Error::Unsupported(_))
+    ));
+    assert!(started.elapsed().as_secs() < 2);
+}
+
+#[test]
+fn writes_at_every_alignment_read_back_and_leave_the_headers_alone() {
+    use atlas_fs_core::io::block::{BlockTarget, MemTarget};
+    let Ok(dir) = std::env::var("Y4_C5_VC") else {
+        return;
+    };
+    let original = std::fs::read(std::path::Path::new(&dir).join("fs-fat32.hc")).unwrap();
+    let target = Arc::new(MemTarget::new(original.clone()));
+    let v = atlas_veracrypt::open_writable(target.clone()).unwrap();
+    let c = Credentials {
+        password: PASSWORD,
+        pim: 1,
+        keyfiles: &[],
+    };
+    let plain = v.unlock_target(&c, &Options::default()).unwrap();
+    let mut expected = vec![0u8; plain.len() as usize];
+    plain.read_at(0, &mut expected).unwrap();
+    // The 1 MiB run edge, and the alignments around a 512-byte unit.
+    for (at, len) in [
+        (0u64, 1usize),
+        (1, 511),
+        (511, 2),
+        (512, 512),
+        (4095, 3),
+        (4097, 9000),
+        ((1 << 20) - 5, 20),
+        (3 << 20, 1 << 20),
+    ] {
+        let data: Vec<u8> = (0..len)
+            .map(|i| (i as u8).wrapping_mul(7).wrapping_add(at as u8))
+            .collect();
+        plain.write_at(at, &data).unwrap();
+        expected[at as usize..at as usize + len].copy_from_slice(&data);
+    }
+    assert!(
+        plain.write_at(plain.len() - 1, &[0, 0]).is_err(),
+        "past the end writes nothing"
+    );
+    plain.flush().unwrap();
+    let after = target.snapshot();
+    // The headers (the first 128 KiB, the last 128 KiB) are byte for byte as they were.
+    let start = plain.data_offset() as usize;
+    assert_eq!(after[..start], original[..start]);
+    assert_eq!(
+        after[after.len() - 131_072..],
+        original[original.len() - 131_072..]
+    );
+    // A fresh unlock reads what was written.
+    let again = atlas_veracrypt::open(Arc::new(MemSource::new(after)))
+        .unwrap()
+        .unlock_source(&c, &Options::default())
+        .unwrap();
+    let mut got = vec![0u8; expected.len()];
+    again.read_at(0, &mut got).unwrap();
+    assert!(
+        got == expected,
+        "a fresh unlock reads back what was written"
+    );
+}

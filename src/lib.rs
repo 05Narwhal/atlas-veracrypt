@@ -46,7 +46,14 @@ pub struct Options {
     pub system: bool,
     /// Also try the backup headers at the end of the volume.
     pub backup: bool,
+    /// Most PBKDF2 iterations a header may ask for (a PIM is the person's input, and 15000 + 1000 x PIM can
+    /// run for hours); a larger count is refused before any work is done. 0: the default, 10 million (about
+    /// ten seconds for SHA-512).
+    pub max_iterations: u32,
 }
+
+/// What \`Options::max_iterations\` of 0 means.
+const DEFAULT_MAX_ITERATIONS: u32 = 10_000_000;
 
 /// What was unlocked.
 #[derive(Clone, Debug)]
@@ -188,6 +195,26 @@ impl VeraCrypt {
             None => vec![Family::VeraCrypt, Family::TrueCrypt],
         };
         let password = kdf::password_with_keyfiles(c.password, c.keyfiles);
+        let cap = if o.max_iterations == 0 {
+            DEFAULT_MAX_ITERATIONS
+        } else {
+            o.max_iterations
+        };
+        for &family in &families {
+            let prfs: &[Prf] = if family == Family::VeraCrypt {
+                &Prf::VERACRYPT
+            } else {
+                &Prf::TRUECRYPT
+            };
+            if prfs
+                .iter()
+                .any(|p| p.iterations(c.pim, family == Family::TrueCrypt, o.system) > cap)
+            {
+                return Err(Error::unsupported(
+                    "key derivation too expensive (the PIM is too large)",
+                ));
+            }
+        }
         let mut jobs = Vec::new();
         for &family in &families {
             let prfs: &[Prf] = if family == Family::VeraCrypt {
