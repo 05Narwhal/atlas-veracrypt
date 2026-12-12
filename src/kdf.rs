@@ -17,6 +17,8 @@ pub enum Prf {
     Streebog,
     /// TrueCrypt's.
     Ripemd160,
+    /// Argon2id (VeraCrypt 1.26.8 and later; not for system encryption). Its "iteration count" is the PIM.
+    Argon2,
 }
 
 impl Prf {
@@ -29,23 +31,31 @@ impl Prf {
             Self::Blake2s => "HMAC-BLAKE2s-256",
             Self::Streebog => "HMAC-Streebog",
             Self::Ripemd160 => "HMAC-RIPEMD-160",
+            Self::Argon2 => "Argon2id",
         }
     }
 
     /// VeraCrypt's PRFs in the order it tries them.
-    pub const VERACRYPT: [Prf; 5] = [
+    pub const VERACRYPT: [Prf; 6] = [
         Self::Sha512,
         Self::Whirlpool,
         Self::Sha256,
         Self::Blake2s,
         Self::Streebog,
+        Self::Argon2,
     ];
     /// TrueCrypt's.
     pub const TRUECRYPT: [Prf; 3] = [Self::Ripemd160, Self::Sha512, Self::Whirlpool];
 
     /// PBKDF2 iterations for `pim` (0: the default). `truecrypt`: the fixed counts of TrueCrypt (a PIM does not
     /// exist there). `system`: a system-encryption header (VeraCrypt's own, smaller counts).
+    ///
+    /// For [`Prf::Argon2`] the number returned is the PIM itself (12 for the default), which [`Prf::derive`]
+    /// turns into memory and passes.
     pub fn iterations(self, pim: u32, truecrypt: bool, system: bool) -> u32 {
+        if self == Self::Argon2 {
+            return if pim == 0 { 12 } else { pim };
+        }
         if truecrypt {
             return match (self, system) {
                 (Self::Ripemd160, false) => 2000,
@@ -64,10 +74,47 @@ impl Prf {
         }
     }
 
-    /// Fills `out` with PBKDF2-HMAC of this PRF.
+    /// Argon2id's memory (KiB) and passes for a PIM, from VeraCrypt's documentation: 64 MiB + 32 MiB per PIM
+    /// step after the first, at most 1 GiB; 3 + (PIM - 1) / 3 passes up to PIM 31, then 13 + (PIM - 31).
+    pub fn argon2_cost(pim: u32) -> (u32, u32) {
+        let pim = pim.max(1);
+        let mib = 64u64
+            .saturating_add(u64::from(pim - 1).saturating_mul(32))
+            .min(1024);
+        let passes = if pim <= 31 {
+            3 + (pim - 1) / 3
+        } else {
+            13u32.saturating_add(pim - 31)
+        };
+        (u32::try_from(mib * 1024).unwrap_or(u32::MAX), passes)
+    }
+
+    /// How much work a header try costs, in the unit [`crate::Options::max_iterations`] counts (PBKDF2
+    /// iterations; for Argon2, 256 per pass per MiB).
+    pub fn work(self, pim: u32, truecrypt: bool, system: bool) -> u64 {
+        if self == Self::Argon2 {
+            let (kib, passes) = Self::argon2_cost(self.iterations(pim, truecrypt, system));
+            return u64::from(kib / 1024) * u64::from(passes) * 256;
+        }
+        u64::from(self.iterations(pim, truecrypt, system))
+    }
+
+    /// Fills `out` with PBKDF2-HMAC of this PRF (or Argon2id, with `iterations` the PIM).
     pub fn derive(self, password: &[u8], salt: &[u8], iterations: u32, out: &mut [u8]) {
         let rounds = iterations.max(1);
         match self {
+            Self::Argon2 => {
+                let (kib, passes) = Self::argon2_cost(iterations);
+                if let Ok(params) = argon2::Params::new(kib, passes, 1, Some(out.len())) {
+                    let a = argon2::Argon2::new(
+                        argon2::Algorithm::Argon2id,
+                        argon2::Version::V0x13,
+                        params,
+                    );
+                    let _ = a.hash_password_into(password, salt, out);
+                }
+                return;
+            }
             Self::Sha512 => pbkdf2::pbkdf2::<Hmac<sha2::Sha512>>(password, salt, rounds, out),
             Self::Sha256 => pbkdf2::pbkdf2::<Hmac<sha2::Sha256>>(password, salt, rounds, out),
             Self::Whirlpool => {

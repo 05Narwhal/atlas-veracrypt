@@ -162,6 +162,40 @@ fn truecrypt_volumes_open_and_the_hidden_volume_by_its_own_password() {
 }
 
 #[test]
+fn argon2_volume_opens_by_its_pim_and_not_by_a_wrong_one() {
+    let Some(src) = image("h-argon2.hc") else {
+        return;
+    };
+    let v = open(src).unwrap();
+    let c = Credentials {
+        password: PASSWORD,
+        pim: 1,
+        keyfiles: &[],
+    };
+    let plain = v.unlock_source(&c, &Options::default()).unwrap();
+    assert_eq!(plain.info().prf, atlas_veracrypt::Prf::Argon2);
+    assert!(boot_signature(&*plain));
+    // The default PIM (12) is a different key.
+    let c = Credentials {
+        password: PASSWORD,
+        pim: 0,
+        keyfiles: &[],
+    };
+    assert!(v.unlock_source(&c, &Options::default()).is_err());
+}
+
+/// VeraCrypt's documentation: PIM 1 is 64 MiB and 3 passes; the default (PIM 12) 416 MiB and 6; PIM 31
+/// 1024 MiB and 13; PIM 32 1024 MiB and 14.
+#[test]
+fn argon2_cost_follows_the_documented_formula() {
+    use atlas_veracrypt::Prf;
+    for (pim, mib, passes) in [(1, 64, 3), (12, 416, 6), (31, 1024, 13), (32, 1024, 14)] {
+        assert_eq!(Prf::argon2_cost(pim), (mib * 1024, passes), "pim {pim}");
+    }
+    assert_eq!(Prf::Argon2.iterations(0, false, false), 12);
+}
+
+#[test]
 fn a_huge_pim_is_refused_before_any_work() {
     let Some(src) = image("c-serpent.hc") else {
         return;
@@ -238,4 +272,56 @@ fn writes_at_every_alignment_read_back_and_leave_the_headers_alone() {
         got == expected,
         "a fresh unlock reads back what was written"
     );
+}
+
+#[test]
+fn hidden_volume_protection_refuses_a_write_into_it_and_every_one_after() {
+    use atlas_fs_core::io::block::{BlockTarget, MemTarget};
+    let Ok(dir) = std::env::var("Y4_C5_VC") else {
+        return;
+    };
+    let original = std::fs::read(std::path::Path::new(&dir).join("hidden.hc")).unwrap();
+    let target = Arc::new(MemTarget::new(original));
+    let v = atlas_veracrypt::open_writable(target.clone()).unwrap();
+    let outer = Credentials {
+        password: PASSWORD,
+        pim: 1,
+        keyfiles: &[],
+    };
+    let hidden = Credentials {
+        password: b"hidden horse battery staple 43",
+        pim: 1,
+        keyfiles: &[],
+    };
+    let o = Options::default();
+    // The hidden volume's own view, before.
+    let inner = v.unlock_source(&hidden, &o).unwrap();
+    let mut before = vec![0u8; 1 << 20];
+    inner.read_at(0, &mut before).unwrap();
+    // Wrong hidden credentials: an error, never a silently unprotected volume.
+    let wrong = Credentials {
+        password: b"nope",
+        pim: 1,
+        keyfiles: &[],
+    };
+    assert!(v.unlock_target_protecting(&outer, &wrong, &o).is_err());
+    let plain = v.unlock_target_protecting(&outer, &hidden, &o).unwrap();
+    plain.write_at(4096, &[1, 2, 3]).unwrap(); // the outer volume's own area
+    // The hidden volume's bytes, from the start of the outer data area.
+    let first = inner.data_offset() - plain.data_offset();
+    let at = first + inner.len() - 4096;
+    let e = plain.write_at(at, &[9; 16]).unwrap_err();
+    assert!(e.to_string().contains("hidden"), "{e}");
+    assert!(plain.protection_tripped());
+    assert!(
+        plain.write_at(4096, &[1]).is_err(),
+        "closed after the first refusal"
+    );
+    // Straddling its first byte is refused too (a fresh unlock).
+    let again = v.unlock_target_protecting(&outer, &hidden, &o).unwrap();
+    assert!(again.write_at(first - 2, &[7; 4]).is_err());
+    let after = v.unlock_source(&hidden, &o).unwrap();
+    let mut now = vec![0u8; 1 << 20];
+    after.read_at(0, &mut now).unwrap();
+    assert!(before == now, "the hidden volume is untouched");
 }

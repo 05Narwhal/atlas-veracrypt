@@ -183,13 +183,62 @@ impl VeraCrypt {
         )))
     }
 
+    /// Unlocks the outer volume for reading and writing with its hidden volume protected: `outer` opens the
+    /// normal header, `hidden` the hidden one, and every write that touches the hidden volume's bytes is
+    /// refused (the first one also closes the volume to writing). Wrong hidden credentials are an error: the
+    /// protection is never silently dropped.
+    pub fn unlock_target_protecting(
+        &self,
+        outer: &Credentials<'_>,
+        hidden: &Credentials<'_>,
+        o: &Options,
+    ) -> Result<Arc<Decrypted>> {
+        let Some(target) = &self.target else {
+            return Err(Error::ReadOnly {
+                reason: "this encrypted volume was opened for reading only".into(),
+            });
+        };
+        let normal = self.find_in(outer, o, Some(false))?;
+        let inner = self.find_in(hidden, o, Some(true))?;
+        // The hidden volume's bytes, from the start of the outer data area (the hidden header sits at 64 KiB,
+        // outside it).
+        let from = inner.start.saturating_sub(normal.start);
+        let to = inner
+            .start
+            .checked_add(inner.len)
+            .ok_or_else(|| Error::unsupported("the hidden volume's range is too large"))?
+            .saturating_sub(normal.start);
+        if inner.start < normal.start || to > normal.len {
+            return Err(Error::unsupported(
+                "the hidden volume does not lie inside this volume",
+            ));
+        }
+        Ok(Arc::new(
+            Decrypted::new(
+                Arc::clone(&self.source),
+                Some(Arc::clone(target)),
+                normal.xts,
+                normal.start,
+                normal.len,
+                normal.info,
+            )
+            .protect((from, to)),
+        ))
+    }
+
     fn find(&self, c: &Credentials<'_>, o: &Options) -> Result<Found> {
+        self.find_in(c, o, None)
+    }
+
+    /// `only`: `Some(false)` the normal headers, `Some(true)` the hidden ones, `None` both.
+    fn find_in(&self, c: &Credentials<'_>, o: &Options, only: Option<bool>) -> Result<Found> {
         let size = self.source.len();
         let mut places: Vec<(u64, bool, bool)> = vec![(0, false, false), (65_536, true, false)];
         if o.backup {
             places.push((size - HEADER_REGION, false, true));
             places.push((size - 65_536, true, true));
         }
+        places.retain(|p| only.is_none_or(|h| p.1 == h));
         let families: Vec<Family> = match o.family {
             Some(f) => vec![f],
             None => vec![Family::VeraCrypt, Family::TrueCrypt],
@@ -208,7 +257,7 @@ impl VeraCrypt {
             };
             if prfs
                 .iter()
-                .any(|p| p.iterations(c.pim, family == Family::TrueCrypt, o.system) > cap)
+                .any(|p| p.work(c.pim, family == Family::TrueCrypt, o.system) > u64::from(cap))
             {
                 return Err(Error::unsupported(
                     "key derivation too expensive (the PIM is too large)",
@@ -216,6 +265,7 @@ impl VeraCrypt {
             }
         }
         let mut jobs = Vec::new();
+        let mut slow = Vec::new();
         for &family in &families {
             let prfs: &[Prf] = if family == Family::VeraCrypt {
                 &Prf::VERACRYPT
@@ -224,13 +274,20 @@ impl VeraCrypt {
             };
             for &(at, hidden, backup) in &places {
                 for &prf in prfs {
+                    // Argon2 is not used for system encryption, and is tried last (below).
+                    if prf == Prf::Argon2 {
+                        if !o.system {
+                            slow.push((family, prf, at, hidden, backup));
+                        }
+                        continue;
+                    }
                     jobs.push((family, prf, at, hidden, backup));
                 }
             }
         }
         // Reading the headers first: a header that cannot be read is an error, not "wrong password".
         let mut headers = std::collections::BTreeMap::new();
-        for &(_, _, at, _, _) in &jobs {
+        for &(_, _, at, _, _) in jobs.iter().chain(&slow) {
             if let std::collections::btree_map::Entry::Vacant(e) = headers.entry(at) {
                 let mut h = vec![0u8; HEADER];
                 self.source.read_at(at, &mut h)?;
@@ -272,8 +329,22 @@ impl VeraCrypt {
                 });
             }
         });
-        let found = hit.into_inner().ok().flatten();
-        found.map(|(_, f)| f).ok_or(Error::WrongPassword)
+        if let Some((_, f)) = hit.into_inner().ok().flatten() {
+            return Ok(f);
+        }
+        // Argon2id last and one derivation at a time: each takes 64 MiB to 1 GiB, and a volume that
+        // PBKDF2 opened never pays for it.
+        for (family, prf, at, hidden, backup) in slow {
+            let Some(raw) = headers.get(&at) else {
+                continue;
+            };
+            if let Some(f) =
+                self.try_header(&password, c.pim, o, family, prf, raw, size, hidden, backup)
+            {
+                return Ok(f);
+            }
+        }
+        Err(Error::WrongPassword)
     }
 
     #[allow(clippy::too_many_arguments)]

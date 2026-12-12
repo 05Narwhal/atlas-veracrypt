@@ -4,6 +4,7 @@
 //! The decrypted data area as a block device.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use atlas_fs_core::error::{Error, Result};
 use atlas_fs_core::io::block::{BlockSource, BlockTarget, check_range};
@@ -26,6 +27,10 @@ pub struct Decrypted {
     start: u64,
     len: u64,
     info: Info,
+    /// Hidden-volume protection: the bytes of the data area (from its start) a hidden volume lives in.
+    protected: Option<(u64, u64)>,
+    /// A write reached the protected range: nothing more is written (as VeraCrypt does).
+    tripped: AtomicBool,
 }
 
 impl Decrypted {
@@ -44,7 +49,21 @@ impl Decrypted {
             start,
             len,
             info,
+            protected: None,
+            tripped: AtomicBool::new(false),
         }
+    }
+
+    /// Refuses every write that touches `range` (bytes from the start of the data area): the hidden volume
+    /// inside this one. The first refused write also closes the volume to all later writes.
+    pub(crate) fn protect(mut self, range: (u64, u64)) -> Self {
+        self.protected = Some(range);
+        self
+    }
+
+    /// A write reached the protected range (hidden-volume protection tripped).
+    pub fn protection_tripped(&self) -> bool {
+        self.tripped.load(Ordering::SeqCst)
     }
 
     /// What was unlocked and how.
@@ -114,6 +133,9 @@ impl BlockSource for Decrypted {
 }
 
 impl BlockTarget for Decrypted {
+    /// Encrypts and writes `buf`. A unit the range covers only in part is read, decrypted, patched and written
+    /// back whole, with nothing held between the read and the write: **one writer at a time** (the file system
+    /// writers of Disk Atlas each serialise their device writes behind one lock).
     fn write_at(&self, offset: u64, buf: &[u8]) -> Result<()> {
         let Some(target) = &self.target else {
             return Err(Error::ReadOnly {
@@ -121,6 +143,22 @@ impl BlockTarget for Decrypted {
             });
         };
         check_range(offset, buf.len(), self.len)?;
+        if self.tripped.load(Ordering::SeqCst) {
+            return Err(Error::ReadOnly {
+                reason: "a write reached the hidden volume: this volume is closed to writing"
+                    .into(),
+            });
+        }
+        if let Some((from, to)) = self.protected
+            && offset < to
+            && offset.saturating_add(buf.len() as u64) > from
+        {
+            self.tripped.store(true, Ordering::SeqCst);
+            return Err(Error::ReadOnly {
+                reason: "this write would damage the hidden volume (hidden-volume protection)"
+                    .into(),
+            });
+        }
         let mut done = 0usize;
         while done < buf.len() {
             let at = self.start + offset + done as u64;
