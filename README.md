@@ -1,0 +1,17 @@
+# atlas-veracrypt
+
+Read VeraCrypt and TrueCrypt volumes (a container file, a partition or a whole disk) and give the file system inside as a block device.
+
+- Unlock by password, PIM and keyfiles; the header at the start (a normal volume) and the one at 64 KiB (a hidden volume), each with every PRF VeraCrypt and TrueCrypt use (SHA-512, Whirlpool, SHA-256, BLAKE2s, Streebog, RIPEMD-160), tried in parallel.
+- Every cipher and cascade in XTS mode: AES, Serpent, Twofish, Camellia, Kuznyechik and VeraCrypt's ten cascades; TrueCrypt's eight.
+- `Decrypted` is a `BlockSource` (and a `BlockTarget` over a writable medium); the header and everything outside the data area are out of its reach.
+
+```rust,ignore
+let volume = atlas_veracrypt::open(source)?;
+let plain = volume.unlock_source(
+    &atlas_veracrypt::Credentials { password: b"...", pim: 0, keyfiles: &[] },
+    &atlas_veracrypt::Options::default(),
+)?;
+```
+
+Part of [Disk Atlas](https://disk-atlas.julianloy.com). GPL-3.0-or-later.

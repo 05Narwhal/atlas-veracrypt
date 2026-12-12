@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Julian A. Loy.
+
+//! VeraCrypt and TrueCrypt volumes: a container file, a partition or a whole disk.
+//!
+//! [`open`] takes the bytes of the volume; [`VeraCrypt::unlock_source`] tries the header at the start (a normal
+//! volume) and the one at 64 KiB (a hidden volume) with every PRF and every cipher and cascade of VeraCrypt (and of
+//! TrueCrypt), and gives a [`Decrypted`] [`BlockSource`] for the file system inside.
+
+use std::sync::Arc;
+
+use atlas_fs_core::error::{Error, Result};
+use atlas_fs_core::io::block::{BlockSource, BlockTarget};
+use zeroize::Zeroizing;
+
+mod cipher;
+mod header;
+mod kdf;
+mod source;
+
+pub use cipher::Cipher;
+pub use header::Family;
+pub use kdf::Prf;
+pub use source::Decrypted;
+
+use cipher::Xts;
+use header::{HEADER, KEYS_AT, SALT};
+
+/// The size of each of the two header regions (the normal header at 0 and the hidden one at 64 KiB share the first).
+pub const HEADER_REGION: u64 = 131_072;
+
+/// What the person gives: password, PIM and keyfiles (their bytes).
+pub struct Credentials<'a> {
+    pub password: &'a [u8],
+    /// 0: VeraCrypt's default.
+    pub pim: u32,
+    pub keyfiles: &'a [&'a [u8]],
+}
+
+/// How to look for the header.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// Only this family; `None`: VeraCrypt first, then TrueCrypt.
+    pub family: Option<Family>,
+    /// A system-encryption header (its own iteration counts).
+    pub system: bool,
+    /// Also try the backup headers at the end of the volume.
+    pub backup: bool,
+}
+
+/// What was unlocked.
+#[derive(Clone, Debug)]
+pub struct Info {
+    pub family: Family,
+    pub prf: Prf,
+    /// The cipher or the cascade, VeraCrypt's way of writing it.
+    pub cipher: String,
+    /// The header of a hidden volume opened.
+    pub hidden: bool,
+    /// Opened by a backup header.
+    pub backup: bool,
+    pub version: u16,
+    pub sector_size: u32,
+}
+
+/// A volume that has not been unlocked.
+pub struct VeraCrypt {
+    source: Arc<dyn BlockSource>,
+    target: Option<Arc<dyn BlockTarget>>,
+}
+
+/// Opens the bytes of a volume (nothing is checked until it is unlocked: a VeraCrypt volume looks like noise).
+pub fn open(source: Arc<dyn BlockSource>) -> Result<VeraCrypt> {
+    if source.len() < 2 * HEADER_REGION {
+        return Err(Error::unsupported("too small to hold a VeraCrypt volume"));
+    }
+    Ok(VeraCrypt {
+        source,
+        target: None,
+    })
+}
+
+/// As [`open`], over a medium that can be written.
+pub fn open_writable(target: Arc<dyn BlockTarget>) -> Result<VeraCrypt> {
+    let source: Arc<dyn BlockSource> = Arc::clone(&target) as Arc<dyn BlockSource>;
+    let mut v = open(source)?;
+    v.target = Some(target);
+    Ok(v)
+}
+
+/// A cipher or cascade: names in VeraCrypt's order of writing.
+const VERA_CIPHERS: [&[Cipher]; 15] = {
+    use Cipher::*;
+    [
+        &[Aes],
+        &[Serpent],
+        &[Twofish],
+        &[Camellia],
+        &[Kuznyechik],
+        &[Aes, Twofish],
+        &[Aes, Twofish, Serpent],
+        &[Camellia, Kuznyechik],
+        &[Camellia, Serpent],
+        &[Kuznyechik, Aes],
+        &[Kuznyechik, Serpent, Camellia],
+        &[Kuznyechik, Twofish],
+        &[Serpent, Aes],
+        &[Serpent, Twofish, Aes],
+        &[Twofish, Serpent],
+    ]
+};
+const TRUE_CIPHERS: [&[Cipher]; 8] = {
+    use Cipher::*;
+    [
+        &[Aes],
+        &[Serpent],
+        &[Twofish],
+        &[Aes, Twofish],
+        &[Aes, Twofish, Serpent],
+        &[Serpent, Aes],
+        &[Serpent, Twofish, Aes],
+        &[Twofish, Serpent],
+    ]
+};
+
+fn cascade_name(names: &[Cipher]) -> String {
+    names.iter().map(|c| c.name()).collect::<Vec<_>>().join("-")
+}
+
+/// The ciphers of a name in encryption order and the stage each key slot belongs to. Measured on C0's containers
+/// (every cascade): the name lists the outermost cipher first, so the last name encrypts first, and the key area
+/// holds the keys in encryption order, then the tweak keys the same way.
+fn layout(names: &[Cipher]) -> (Vec<Cipher>, Vec<usize>) {
+    (
+        names.iter().rev().copied().collect(),
+        (0..names.len()).collect(),
+    )
+}
+
+struct Found {
+    info: Info,
+    xts: Xts,
+    start: u64,
+    len: u64,
+}
+
+impl VeraCrypt {
+    /// Unlocks for reading.
+    pub fn unlock_source(&self, c: &Credentials<'_>, o: &Options) -> Result<Arc<Decrypted>> {
+        let f = self.find(c, o)?;
+        Ok(Arc::new(Decrypted::new(
+            Arc::clone(&self.source),
+            None,
+            f.xts,
+            f.start,
+            f.len,
+            f.info,
+        )))
+    }
+
+    /// Unlocks for reading and writing (`Error::ReadOnly` when the volume was opened with [`open`]).
+    pub fn unlock_target(&self, c: &Credentials<'_>, o: &Options) -> Result<Arc<Decrypted>> {
+        let Some(target) = &self.target else {
+            return Err(Error::ReadOnly {
+                reason: "this encrypted volume was opened for reading only".into(),
+            });
+        };
+        let f = self.find(c, o)?;
+        Ok(Arc::new(Decrypted::new(
+            Arc::clone(&self.source),
+            Some(Arc::clone(target)),
+            f.xts,
+            f.start,
+            f.len,
+            f.info,
+        )))
+    }
+
+    fn find(&self, c: &Credentials<'_>, o: &Options) -> Result<Found> {
+        let size = self.source.len();
+        let mut places: Vec<(u64, bool, bool)> = vec![(0, false, false), (65_536, true, false)];
+        if o.backup {
+            places.push((size - HEADER_REGION, false, true));
+            places.push((size - 65_536, true, true));
+        }
+        let families: Vec<Family> = match o.family {
+            Some(f) => vec![f],
+            None => vec![Family::VeraCrypt, Family::TrueCrypt],
+        };
+        let password = kdf::password_with_keyfiles(c.password, c.keyfiles);
+        let mut jobs = Vec::new();
+        for &family in &families {
+            let prfs: &[Prf] = if family == Family::VeraCrypt {
+                &Prf::VERACRYPT
+            } else {
+                &Prf::TRUECRYPT
+            };
+            for &(at, hidden, backup) in &places {
+                for &prf in prfs {
+                    jobs.push((family, prf, at, hidden, backup));
+                }
+            }
+        }
+        // Reading the headers first: a header that cannot be read is an error, not "wrong password".
+        let mut headers = std::collections::BTreeMap::new();
+        for &(_, _, at, _, _) in &jobs {
+            if let std::collections::btree_map::Entry::Vacant(e) = headers.entry(at) {
+                let mut h = vec![0u8; HEADER];
+                self.source.read_at(at, &mut h)?;
+                e.insert(h);
+            }
+        }
+        let threads = std::thread::available_parallelism()
+            .map_or(2, |n| n.get())
+            .clamp(1, 8);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let hit: std::sync::Mutex<Option<(usize, Found)>> = std::sync::Mutex::new(None);
+        std::thread::scope(|s| {
+            for _ in 0..threads {
+                s.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let Some(&(family, prf, at, hidden, backup)) = jobs.get(i) else {
+                            return;
+                        };
+                        // An earlier job in the order that already matched wins; later ones need not run.
+                        if hit
+                            .lock()
+                            .ok()
+                            .is_some_and(|h| h.as_ref().is_some_and(|(j, _)| *j < i))
+                        {
+                            return;
+                        }
+                        let Some(raw) = headers.get(&at) else {
+                            continue;
+                        };
+                        if let Some(f) = self
+                            .try_header(&password, c.pim, o, family, prf, raw, size, hidden, backup)
+                            && let Ok(mut h) = hit.lock()
+                            && h.as_ref().is_none_or(|(j, _)| i < *j)
+                        {
+                            *h = Some((i, f));
+                        }
+                    }
+                });
+            }
+        });
+        let found = hit.into_inner().ok().flatten();
+        found.map(|(_, f)| f).ok_or(Error::WrongPassword)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_header(
+        &self,
+        password: &[u8],
+        pim: u32,
+        o: &Options,
+        family: Family,
+        prf: Prf,
+        raw: &[u8],
+        size: u64,
+        hidden: bool,
+        backup: bool,
+    ) -> Option<Found> {
+        let salt = raw.get(..SALT)?;
+        let iterations = prf.iterations(pim, family == Family::TrueCrypt, o.system);
+        let mut dk = Zeroizing::new(vec![0u8; 192]);
+        prf.derive(password, salt, iterations, &mut dk);
+        let table: &[&[Cipher]] = if family == Family::VeraCrypt {
+            &VERA_CIPHERS
+        } else {
+            &TRUE_CIPHERS
+        };
+        for names in table {
+            let (enc, order) = layout(names);
+            let need = 2 * names.len() * cipher::KEY_BYTES;
+            let Some(xts) = Xts::new(&enc, &order, dk.get(..need)?) else {
+                continue;
+            };
+            let mut h = Zeroizing::new(raw.to_vec());
+            xts.decrypt(0, &mut h[SALT..]); // the 448 bytes are one data unit's worth, from block 0
+            let Some(p) = header::parse(&h, family) else {
+                continue;
+            };
+            // The data area must lie inside the host, whole sectors.
+            let end = p.area_start.checked_add(p.area_len)?;
+            if p.area_len == 0 || end > size || p.area_start % 512 != 0 || p.area_len % 512 != 0 {
+                return None;
+            }
+            let keys = h.get(KEYS_AT..KEYS_AT + need)?;
+            let data = Xts::new(&enc, &order, keys)?;
+            let sector_size = if p.sector_size == 0 {
+                512
+            } else {
+                p.sector_size
+            };
+            return Some(Found {
+                info: Info {
+                    family,
+                    prf,
+                    cipher: cascade_name(names),
+                    hidden,
+                    backup,
+                    version: p.version,
+                    sector_size,
+                },
+                xts: data,
+                start: p.area_start,
+                len: p.area_len,
+            });
+        }
+        None
+    }
+}

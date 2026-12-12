@@ -1,0 +1,51 @@
+[package]
+name = "atlas-veracrypt"
+version = "26.1.0-a"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+description = "Read and write VeraCrypt and TrueCrypt volumes: header unlock (password, PIM, keyfiles), every PRF, cipher and cascade in XTS mode, hidden volumes, and a decrypting block device for the file system inside."
+repository = "https://github.com/05Narwhal/atlas-veracrypt"
+documentation = "https://disk-atlas.julianloy.com/docs"
+readme = "README.md"
+keywords = ["veracrypt", "truecrypt", "encryption", "disk", "parser"]
+categories = ["filesystem", "parser-implementations"]
+authors = ["Julian A. Loy"]
+
+[features]
+# Volume builders and seed inputs, for crates that test against this one.
+test-util = []
+
+[dependencies]
+atlas-fs-core = { version = "26.0.3-a", path = "../atlas-fs-core" }
+# AES block cipher (the same crate and version atlas-luks uses).
+aes = { version = "0.9", default-features = false, features = ["zeroize"] }
+# The other four block ciphers of VeraCrypt's list, all RustCrypto (MIT or Apache-2.0).
+serpent = { version = "0.6", default-features = false, features = ["zeroize"] }
+twofish = { version = "0.8", default-features = false, features = ["zeroize"] }
+camellia = { version = "0.2", default-features = false, features = ["zeroize"] }
+kuznyechik = { version = "0.9", default-features = false, features = ["zeroize"] }
+# Key derivation: PBKDF2 over HMAC with each hash VeraCrypt and TrueCrypt use, and Argon2.
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+hmac = { version = "0.13", default-features = false, features = ["zeroize"] }
+sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
+whirlpool = { version = "0.11", default-features = false, features = ["zeroize"] }
+streebog = { version = "0.11", default-features = false, features = ["zeroize"] }
+blake2 = { version = "0.11", default-features = false, features = ["zeroize"] }
+ripemd = { version = "0.2", default-features = false, features = ["zeroize"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+# Secrets are wiped when dropped.
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+undocumented_unsafe_blocks = "deny"
