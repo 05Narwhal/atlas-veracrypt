@@ -70,7 +70,12 @@ impl Prf {
                 _ => 200_000,
             },
             (p, false) => 15_000u32.saturating_add(p.saturating_mul(1000)),
-            (p, true) => p.saturating_mul(2048),
+            // System encryption: SHA-512 and Whirlpool count as a container does, the others 2048 a step (the
+            // documentation's rule; `veracrypt --mount-options=system` opens a SHA-512, PIM 1 header with 16,000).
+            (p, true) => match self {
+                Self::Sha512 | Self::Whirlpool => 15_000u32.saturating_add(p.saturating_mul(1000)),
+                _ => p.saturating_mul(2048),
+            },
         }
     }
 

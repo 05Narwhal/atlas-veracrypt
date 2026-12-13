@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Julian A. Loy.
+
+//! System-encryption drives (`Options::system`): a drive built by `test_util::system_drive` (the header in the
+//! boot track, the data unit counted from the start of the drive), and, with `Y4_C5_VC` set, `sys-abs.img`, a
+//! drive built from the documentation and mapped by `veracrypt --mount-options=system` in WSL.
+
+#![cfg(feature = "test-util")]
+
+use std::sync::Arc;
+
+use atlas_fs_core::io::block::{BlockSource, BlockTarget, MemSource, MemTarget};
+use atlas_veracrypt::test_util::{PASSWORD, system_drive, truecrypt_volume};
+use atlas_veracrypt::{Credentials, Options, open, open_writable};
+
+fn creds(pim: u32) -> Credentials<'static> {
+    Credentials {
+        password: PASSWORD,
+        pim,
+        keyfiles: &[],
+    }
+}
+
+fn system() -> Options {
+    Options {
+        system: true,
+        ..Options::default()
+    }
+}
+
+#[test]
+fn a_system_drive_opens_at_the_boot_track_and_reads_its_partition() {
+    let data: Vec<u8> = (0..=255u8).collect();
+    let drive = system_drive(&data, 2 << 20);
+    let plain = open(Arc::new(MemSource::new(drive)))
+        .unwrap()
+        .unlock_source(&creds(1), &system())
+        .unwrap();
+    assert!(plain.info().system);
+    assert_eq!(plain.data_offset(), 1 << 20);
+    assert_eq!(plain.len(), 1 << 20);
+    let mut got = vec![0u8; 1024];
+    plain.read_at(0, &mut got).unwrap();
+    let want: Vec<u8> = (0..1024).map(|i| (i % 256) as u8).collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn the_system_header_is_found_only_when_asked_for_and_only_at_its_place() {
+    let drive = system_drive(&[1, 2, 3], 2 << 20);
+    let v = open(Arc::new(MemSource::new(drive))).unwrap();
+    // As a container (a header at 0), it is not there; a wrong PIM or password is no volume either.
+    assert!(v.unlock_source(&creds(1), &Options::default()).is_err());
+    assert!(v.unlock_source(&creds(2), &system()).is_err());
+    let wrong = Credentials {
+        password: b"not the password",
+        pim: 1,
+        keyfiles: &[],
+    };
+    assert!(v.unlock_source(&wrong, &system()).is_err());
+    // A container is not a system drive, and a header without the system flag at the system place is refused.
+    let container = truecrypt_volume(&[7; 64], &[], &[0; 16], 1 << 20, true);
+    let v = open(Arc::new(MemSource::new(container))).unwrap();
+    assert!(v.unlock_source(&creds(0), &system()).is_err());
+    // A drive too short for the boot track is an error, not a panic (an all-zero small one).
+    let short = vec![0u8; 262_144];
+    assert!(
+        open(Arc::new(MemSource::new(short)))
+            .unwrap()
+            .unlock_source(&creds(1), &system())
+            .is_err()
+    );
+}
+
+#[test]
+fn writing_a_system_drive_changes_only_the_partition() {
+    let drive = system_drive(&[0xAA; 512], 2 << 20);
+    let target = Arc::new(MemTarget::new(drive.clone()));
+    let plain = open_writable(target.clone())
+        .unwrap()
+        .unlock_target(&creds(1), &system())
+        .unwrap();
+    let data: Vec<u8> = (0..5000).map(|i| (i * 7) as u8).collect();
+    plain.write_at(1000, &data).unwrap();
+    let mut back = vec![0u8; data.len()];
+    plain.read_at(1000, &mut back).unwrap();
+    assert_eq!(back, data);
+    assert!(plain.write_at(plain.len() - 1, &[1, 2]).is_err());
+    drop(plain);
+    let after = target.snapshot();
+    // The boot track, the header and everything before the partition are as they were.
+    assert_eq!(after[..1 << 20], drive[..1 << 20]);
+    // And a fresh unlock reads what was written.
+    let again = open(Arc::new(MemSource::new(after)))
+        .unwrap()
+        .unlock_source(&creds(1), &system())
+        .unwrap();
+    let mut back = vec![0u8; data.len()];
+    again.read_at(1000, &mut back).unwrap();
+    assert_eq!(back, data);
+}
+
+/// The drive of `c5-make-sysenc.py` (mapped by `veracrypt --mount-options=system`: an MBR drive, a FAT16 partition at
+/// 1 MiB, SHA-512, PIM 1).
+#[test]
+fn the_drive_veracrypt_maps_with_system_encryption_opens() {
+    let Ok(dir) = std::env::var("Y4_C5_VC") else {
+        return;
+    };
+    let bytes = std::fs::read(std::path::Path::new(&dir).join("sys-abs.img")).unwrap();
+    let plain = open(Arc::new(MemSource::new(bytes)))
+        .unwrap()
+        .unlock_source(
+            &Credentials {
+                password: b"correct horse battery staple 42",
+                pim: 1,
+                keyfiles: &[],
+            },
+            &system(),
+        )
+        .unwrap();
+    assert_eq!(plain.data_offset(), 1 << 20);
+    let mut boot = [0u8; 512];
+    plain.read_at(0, &mut boot).unwrap();
+    assert_eq!((boot[510], boot[511]), (0x55, 0xAA));
+    assert_eq!(&boot[43..54], b"SYSENC     ");
+}

@@ -31,6 +31,11 @@ use header::{HEADER, KEYS_AT, SALT};
 /// The size of each of the two header regions (the normal header at 0 and the hidden one at 64 KiB share the first).
 pub const HEADER_REGION: u64 = 131_072;
 
+/// Where a system-encryption header is: the last 512 bytes of the first 63-sector track of the drive (sector 62;
+/// VeraCrypt's volume-format documentation says "the last 512 bytes of the first logical drive track", and
+/// `veracrypt --mount-options=system` reads this sector of a 512-byte-sector drive image, measured by Y4 C5).
+pub const SYSTEM_HEADER_AT: u64 = 62 * 512;
+
 /// What the person gives: password, PIM and keyfiles (their bytes).
 pub struct Credentials<'a> {
     pub password: &'a [u8],
@@ -44,7 +49,10 @@ pub struct Credentials<'a> {
 pub struct Options {
     /// Only this family; `None`: VeraCrypt first, then TrueCrypt.
     pub family: Option<Family>,
-    /// A system-encryption header (its own iteration counts).
+    /// A system-encrypted drive: the header is at [`SYSTEM_HEADER_AT`] of the host (the whole drive), not at 0, with
+    /// its own iteration counts and no hidden or backup header, and the data is the encrypted area the header
+    /// names (the system partition or the drive after the boot track). The XTS data unit is the sector counted
+    /// from the start of the drive, as for a container. Argon2 is not used.
     pub system: bool,
     /// Also try the backup headers at the end of the volume.
     pub backup: bool,
@@ -66,6 +74,8 @@ pub struct Info {
     pub cipher: String,
     /// The header of a hidden volume opened.
     pub hidden: bool,
+    /// A system-encryption header (flag bit 0).
+    pub system: bool,
     /// Opened by a backup header.
     pub backup: bool,
     pub version: u16,
@@ -236,7 +246,15 @@ impl VeraCrypt {
     fn find_in(&self, c: &Credentials<'_>, o: &Options, only: Option<bool>) -> Result<Found> {
         let size = self.source.len();
         let mut places: Vec<(u64, bool, bool)> = vec![(0, false, false), (65_536, true, false)];
-        if o.backup {
+        if o.system {
+            // One header, in the boot track: no hidden volume, no backup (the volume format omits them).
+            if size < SYSTEM_HEADER_AT + HEADER as u64 {
+                return Err(Error::unsupported(
+                    "too small to hold a system-encryption header",
+                ));
+            }
+            places = vec![(SYSTEM_HEADER_AT, false, false)];
+        } else if o.backup {
             places.push((size - HEADER_REGION, false, true));
             places.push((size - 65_536, true, true));
         }
@@ -382,6 +400,11 @@ impl VeraCrypt {
             let Some(p) = header::parse(&h, family) else {
                 continue;
             };
+            // A header at the system place must say so (flag bit 0), and one anywhere else must not
+            // be taken for one.
+            if o.system != (p.flags & 1 == 1) {
+                return None;
+            }
             // The data area must lie inside the host, whole sectors.
             let end = p.area_start.checked_add(p.area_len)?;
             if p.area_len == 0 || end > size || p.area_start % 512 != 0 || p.area_len % 512 != 0 {
@@ -400,6 +423,7 @@ impl VeraCrypt {
                     prf,
                     cipher: cascade_name(names),
                     hidden,
+                    system: o.system,
                     backup,
                     version: p.version,
                     sector_size,
