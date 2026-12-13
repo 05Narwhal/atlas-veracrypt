@@ -126,7 +126,7 @@ fn the_drive_veracrypt_maps_with_system_encryption_opens() {
     assert_eq!(&boot[43..54], b"SYSENC     ");
 }
 
-/// The drives of `c5-sysenc-pims.sh` (SHA-512 at PIM 0, SHA-256 at PIM 1, 0 and 3), each mapped by veracrypt.
+/// The drives of `c5-sysenc-pims.sh` (SHA-512 at PIM 0, SHA-256 at PIM 1, 0 and 3) and `c5-sysenc-hashes.sh`, each mapped by veracrypt.
 #[test]
 fn the_pim_and_hash_rules_of_system_volumes_open_the_drives_veracrypt_maps() {
     let Ok(dir) = std::env::var("Y4_C5_VC") else {
@@ -137,6 +137,12 @@ fn the_pim_and_hash_rules_of_system_volumes_open_the_drives_veracrypt_maps() {
         ("sys-sha256-pim1.img", 1),
         ("sys-sha256-pim0.img", 0),
         ("sys-sha256-pim3.img", 3),
+        // `c5-sysenc-hashes.sh`: BLAKE2s (2048 x PIM, 200,000 at PIM 0) and Whirlpool (15,000 + 1000 x PIM,
+        // 500,000 at PIM 0), each mapped by veracrypt `--mount-options=system`.
+        ("sys-blake2s-pim1.img", 1),
+        ("sys-blake2s-pim0.img", 0),
+        ("sys-whirlpool-pim1.img", 1),
+        ("sys-whirlpool-pim0.img", 0),
     ] {
         let bytes = std::fs::read(std::path::Path::new(&dir).join(file)).unwrap();
         let v = open(Arc::new(MemSource::new(bytes))).unwrap();
