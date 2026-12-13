@@ -125,3 +125,46 @@ fn the_drive_veracrypt_maps_with_system_encryption_opens() {
     assert_eq!((boot[510], boot[511]), (0x55, 0xAA));
     assert_eq!(&boot[43..54], b"SYSENC     ");
 }
+
+/// The drives of `c5-sysenc-pims.sh` (SHA-512 at PIM 0, SHA-256 at PIM 1, 0 and 3), each mapped by veracrypt.
+#[test]
+fn the_pim_and_hash_rules_of_system_volumes_open_the_drives_veracrypt_maps() {
+    let Ok(dir) = std::env::var("Y4_C5_VC") else {
+        return;
+    };
+    for (file, pim) in [
+        ("sys-sha512-pim0.img", 0),
+        ("sys-sha256-pim1.img", 1),
+        ("sys-sha256-pim0.img", 0),
+        ("sys-sha256-pim3.img", 3),
+    ] {
+        let bytes = std::fs::read(std::path::Path::new(&dir).join(file)).unwrap();
+        let v = open(Arc::new(MemSource::new(bytes))).unwrap();
+        let plain = v
+            .unlock_source(
+                &Credentials {
+                    password: b"correct horse battery staple 42",
+                    pim,
+                    keyfiles: &[],
+                },
+                &system(),
+            )
+            .unwrap_or_else(|e| panic!("{file}: {e}"));
+        let mut boot = [0u8; 512];
+        plain.read_at(0, &mut boot).unwrap();
+        assert_eq!(&boot[43..54], b"SYSENC     ", "{file}");
+        // The wrong PIM does not open it.
+        assert!(
+            v.unlock_source(
+                &Credentials {
+                    password: b"correct horse battery staple 42",
+                    pim: pim + 1,
+                    keyfiles: &[],
+                },
+                &system()
+            )
+            .is_err(),
+            "{file}"
+        );
+    }
+}
