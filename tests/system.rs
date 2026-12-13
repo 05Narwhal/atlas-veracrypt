@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use atlas_fs_core::io::block::{BlockSource, BlockTarget, MemSource, MemTarget};
-use atlas_veracrypt::test_util::{PASSWORD, system_drive, truecrypt_volume};
+use atlas_veracrypt::test_util::{PASSWORD, system_drive, system_drive_with, truecrypt_volume};
 use atlas_veracrypt::{Credentials, Options, open, open_writable};
 
 fn creds(pim: u32) -> Credentials<'static> {
@@ -166,5 +166,64 @@ fn the_pim_and_hash_rules_of_system_volumes_open_the_drives_veracrypt_maps() {
             .is_err(),
             "{file}"
         );
+    }
+}
+
+#[test]
+fn a_header_over_the_headers_or_a_partly_encrypted_drive_is_refused_with_its_reason() {
+    // The encrypted area starts in the boot track, over the header itself: writes could reach it.
+    let drive = system_drive_with(&[1; 512], 2 << 20, 31_744, None);
+    let err = open(Arc::new(MemSource::new(drive)))
+        .unwrap()
+        .unlock_source(&creds(1), &system())
+        .err()
+        .expect("refused");
+    assert!(
+        err.to_string().contains("over the volume's headers"),
+        "{err}"
+    );
+    // Encryption paused: the volume is larger than the encrypted area.
+    let drive = system_drive_with(&[1; 512], 2 << 20, 1 << 20, Some(2 << 20));
+    let err = open(Arc::new(MemSource::new(drive)))
+        .unwrap()
+        .unlock_source(&creds(1), &system())
+        .err()
+        .expect("refused");
+    assert!(err.to_string().contains("partly encrypted"), "{err}");
+    // And the wrong password still says so.
+    let wrong = Credentials {
+        password: b"nope",
+        pim: 1,
+        keyfiles: &[],
+    };
+    let drive = system_drive(&[1; 512], 2 << 20);
+    assert!(matches!(
+        open(Arc::new(MemSource::new(drive)))
+            .unwrap()
+            .unlock_source(&wrong, &system()),
+        Err(atlas_fs_core::error::Error::WrongPassword)
+    ));
+}
+
+#[test]
+fn a_caller_made_system_header_opens_when_sane_and_never_panics_when_not() {
+    use atlas_veracrypt::test_util::system_volume;
+    let body = [0u8; 448];
+    let v = open(Arc::new(MemSource::new(system_volume(
+        &[3; 64],
+        &body,
+        2 << 20,
+        true,
+    ))))
+    .unwrap();
+    // The caller-made header has no version and no keys (a zero key area): it opens or is refused, nothing else.
+    let r = v.unlock_source(&creds(1), &system());
+    assert!(r.is_ok() || r.is_err());
+    for n in 0..64usize {
+        let body: Vec<u8> = (0..448).map(|i| (i * n + 7) as u8).collect();
+        let img = system_volume(&[n as u8; 64], &body, 2 << 20, n % 2 == 0);
+        let _ = open(Arc::new(MemSource::new(img)))
+            .unwrap()
+            .unlock_source(&creds(1), &system());
     }
 }

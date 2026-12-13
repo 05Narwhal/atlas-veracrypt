@@ -319,6 +319,8 @@ impl VeraCrypt {
             .clamp(1, 8);
         let next = std::sync::atomic::AtomicUsize::new(0);
         let hit: std::sync::Mutex<Option<(usize, Found)>> = std::sync::Mutex::new(None);
+        // A header that opened but names a data area this crate does not take (and why).
+        let refused: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
         std::thread::scope(|s| {
             for _ in 0..threads {
                 s.spawn(|| {
@@ -338,9 +340,9 @@ impl VeraCrypt {
                         let Some(raw) = headers.get(&at) else {
                             continue;
                         };
-                        if let Some(f) = self
-                            .try_header(&password, c.pim, o, family, prf, raw, size, hidden, backup)
-                            && let Ok(mut h) = hit.lock()
+                        if let Some(f) = self.try_header(
+                            &password, c.pim, o, family, prf, raw, size, hidden, backup, &refused,
+                        ) && let Ok(mut h) = hit.lock()
                             && h.as_ref().is_none_or(|(j, _)| i < *j)
                         {
                             *h = Some((i, f));
@@ -358,13 +360,16 @@ impl VeraCrypt {
             let Some(raw) = headers.get(&at) else {
                 continue;
             };
-            if let Some(f) =
-                self.try_header(&password, c.pim, o, family, prf, raw, size, hidden, backup)
-            {
+            if let Some(f) = self.try_header(
+                &password, c.pim, o, family, prf, raw, size, hidden, backup, &refused,
+            ) {
                 return Ok(f);
             }
         }
-        Err(Error::WrongPassword)
+        match refused.into_inner().ok().flatten() {
+            Some(why) => Err(Error::unsupported(why)),
+            None => Err(Error::WrongPassword),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -379,6 +384,7 @@ impl VeraCrypt {
         size: u64,
         hidden: bool,
         backup: bool,
+        refused: &std::sync::Mutex<Option<&'static str>>,
     ) -> Option<Found> {
         let salt = raw.get(..SALT)?;
         let iterations = prf.iterations(pim, family == Family::TrueCrypt, o.system);
@@ -405,9 +411,35 @@ impl VeraCrypt {
             if o.system != (p.flags & 1 == 1) {
                 return None;
             }
-            // The data area must lie inside the host, whole sectors.
+            // The data area must lie inside the host, whole sectors, and clear of the headers: writes through
+            // the device must not be able to reach one.
             let end = p.area_start.checked_add(p.area_len)?;
             if p.area_len == 0 || end > size || p.area_start % 512 != 0 || p.area_len % 512 != 0 {
+                return None;
+            }
+            let (low, high) = if o.system {
+                (SYSTEM_HEADER_AT + HEADER as u64, size)
+            } else if backup || o.backup {
+                // The backup headers are asked for, so they are there: the data ends before them.
+                (HEADER_REGION, size.saturating_sub(HEADER_REGION))
+            } else {
+                // Opened without the backups: the end is not guarded, as they may or may not be there.
+                (HEADER_REGION, size)
+            };
+            if p.area_start < low || end > high {
+                if let Ok(mut r) = refused.lock() {
+                    *r = Some("the header names a data area over the volume's headers");
+                }
+                return None;
+            }
+            // A system drive whose encryption is paused or in progress: the encrypted area is shorter than the
+            // volume, and what follows it is plaintext. Not taken (neither read nor written).
+            if o.system && p.area_len != p.volume_size {
+                if let Ok(mut r) = refused.lock() {
+                    *r = Some(
+                        "this system drive is only partly encrypted (encryption is in progress or paused)",
+                    );
+                }
                 return None;
             }
             let keys = h.get(KEYS_AT..KEYS_AT + need)?;

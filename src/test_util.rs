@@ -56,8 +56,18 @@ pub fn truecrypt_volume(salt: &[u8], body: &[u8], data: &[u8], size: usize, sane
 /// 1 MiB to the end holding `data` (repeated) encrypted with the data unit counted from the start of the drive. The
 /// password is [`PASSWORD`].
 pub fn system_drive(data: &[u8], size: usize) -> Vec<u8> {
+    system_drive_with(data, size, 1 << 20, None)
+}
+
+/// [`system_drive`] with the header's encrypted-area start (`start`, a multiple of 512) and, when given, a volume
+/// size different from the encrypted area's (a drive whose encryption is paused).
+pub fn system_drive_with(
+    data: &[u8],
+    size: usize,
+    start: usize,
+    volume_size: Option<u64>,
+) -> Vec<u8> {
     let size = size.max(2 << 20).next_multiple_of(512);
-    let start = 1 << 20;
     let area = size - start;
     let mut image = vec![0u8; size];
     image[510] = 0x55;
@@ -79,7 +89,7 @@ pub fn system_drive(data: &[u8], size: usize) -> Vec<u8> {
     h[64..68].copy_from_slice(b"VERA");
     h[68..70].copy_from_slice(&5u16.to_be_bytes());
     h[70..72].copy_from_slice(&0x010bu16.to_be_bytes());
-    h[100..108].copy_from_slice(&(area as u64).to_be_bytes());
+    h[100..108].copy_from_slice(&volume_size.unwrap_or(area as u64).to_be_bytes());
     h[108..116].copy_from_slice(&(start as u64).to_be_bytes());
     h[116..124].copy_from_slice(&(area as u64).to_be_bytes());
     h[124..128].copy_from_slice(&1u32.to_be_bytes());
@@ -89,6 +99,44 @@ pub fn system_drive(data: &[u8], size: usize) -> Vec<u8> {
     h[72..76].copy_from_slice(&k.to_be_bytes());
     let c = crc32(&h[64..252]);
     h[252..256].copy_from_slice(&c.to_be_bytes());
+    let mut dk = vec![0u8; 192];
+    Prf::Sha512.derive(PASSWORD, &h[..SALT], 16_000, &mut dk);
+    if let Some(xts) = Xts::new(&[Cipher::Aes], &[0], &dk[..64]) {
+        xts.encrypt(0, &mut h[SALT..]);
+    }
+    let at = crate::SYSTEM_HEADER_AT as usize;
+    image[at..at + 512].copy_from_slice(&h);
+    image
+}
+
+/// A system-encryption drive of `size` bytes (at least 2 MiB) whose header, at [`crate::SYSTEM_HEADER_AT`], has the
+/// caller's `body` (as for [`truecrypt_volume`], the magic, the system flag and both CRCs made right; `sane` sets
+/// the area fields to the partition from 1 MiB). The password is [`PASSWORD`] with PIM 1 (SHA-512, AES).
+pub fn system_volume(salt: &[u8], body: &[u8], size: usize, sane: bool) -> Vec<u8> {
+    let size = size.max(2 << 20).next_multiple_of(512);
+    let mut image = vec![0u8; size];
+    image[510] = 0x55;
+    image[511] = 0xAA;
+    let mut h = vec![0u8; 512];
+    for (d, s) in h[..SALT].iter_mut().zip(salt) {
+        *d = *s;
+    }
+    for (d, s) in h[SALT..].iter_mut().zip(body) {
+        *d = *s;
+    }
+    h[64..68].copy_from_slice(b"VERA");
+    h[71] |= 1;
+    if sane {
+        let area = (size - (1 << 20)) as u64;
+        h[100..108].copy_from_slice(&area.to_be_bytes());
+        h[108..116].copy_from_slice(&(1u64 << 20).to_be_bytes());
+        h[116..124].copy_from_slice(&area.to_be_bytes());
+        h[128..132].copy_from_slice(&512u32.to_be_bytes());
+    }
+    let keys = crc32(&h[KEYS_AT..KEYS_AT + 256]);
+    h[72..76].copy_from_slice(&keys.to_be_bytes());
+    let head = crc32(&h[64..252]);
+    h[252..256].copy_from_slice(&head.to_be_bytes());
     let mut dk = vec![0u8; 192];
     Prf::Sha512.derive(PASSWORD, &h[..SALT], 16_000, &mut dk);
     if let Some(xts) = Xts::new(&[Cipher::Aes], &[0], &dk[..64]) {
