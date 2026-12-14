@@ -1,9 +1,9 @@
 [package]
 name = "atlas-veracrypt"
-version = "26.1.0-a"
+version = "26.1.1-a"
 edition = "2024"
 rust-version = "1.88"
-license = "GPL-3.0-or-later"
+license = "MIT OR Apache-2.0"
 description = "Read and write VeraCrypt and TrueCrypt volumes: header unlock (password, PIM, keyfiles), every PRF, cipher and cascade in XTS mode, hidden volumes, and a decrypting block device for the file system inside."
 repository = "https://github.com/05Narwhal/atlas-veracrypt"
 documentation = "https://disk-atlas.julianloy.com/docs"
@@ -17,7 +17,7 @@ authors = ["Julian A. Loy"]
 test-util = []
 
 [dependencies]
-atlas-fs-core = { version = "26.1.0-a", path = "../atlas-fs-core" }
+atlas-fs-core = { version = "26.1.1-a", path = "../atlas-fs-core" }
 # AES block cipher (the same crate and version atlas-luks uses).
 aes = { version = "0.9", default-features = false, features = ["zeroize"] }
 # The other four block ciphers of VeraCrypt's list, all RustCrypto (MIT or Apache-2.0).

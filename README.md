@@ -7,7 +7,7 @@ Read VeraCrypt and TrueCrypt volumes (a container file, a partition or a whole d
 - Every cipher and cascade in XTS mode: AES, Serpent, Twofish, Camellia, Kuznyechik and VeraCrypt's ten cascades; TrueCrypt's eight.
 - `Decrypted` is a `BlockSource` (and a `BlockTarget` over a writable medium); the header and everything outside the data area are out of its reach.
 
-Part of [Disk Atlas](https://disk-atlas.julianloy.com). GPL-3.0-or-later.
+Part of [Disk Atlas](https://disk-atlas.julianloy.com). MIT OR Apache-2.0.
 
 ## Quick start
 
@@ -34,7 +34,7 @@ println!("{} bytes of plain data", plain.len());
 
 ```toml
 [dependencies]
-atlas-veracrypt = "26.1.0-a"
+atlas-veracrypt = "26.1.1-a"
 ```
 
 Versions follow `26.MAJOR.MINOR-STAGE`: the year, the major and minor version, and a stage letter (`a` alpha, `b` beta, `s` stable). Cargo treats a stage suffix as a pre-release, so name the version exactly as above.

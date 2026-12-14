@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (C) 2026 Julian A. Loy.
 
 //! Header key derivation: PBKDF2 with the hashes of VeraCrypt and TrueCrypt, the iteration counts (with PIM), the
