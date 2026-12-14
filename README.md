@@ -7,15 +7,28 @@ Read VeraCrypt and TrueCrypt volumes (a container file, a partition or a whole d
 - Every cipher and cascade in XTS mode: AES, Serpent, Twofish, Camellia, Kuznyechik and VeraCrypt's ten cascades; TrueCrypt's eight.
 - `Decrypted` is a `BlockSource` (and a `BlockTarget` over a writable medium); the header and everything outside the data area are out of its reach.
 
-```rust,ignore
+Part of [Disk Atlas](https://disk-atlas.julianloy.com). GPL-3.0-or-later.
+
+## Quick start
+
+```rust,no_run
+use std::path::Path;
+use std::sync::Arc;
+
+use atlas_fs_core::io::block::BlockSource;
+use atlas_fs_core::io::file::FileSource;
+use atlas_veracrypt::{Credentials, Options};
+
+let source = Arc::new(FileSource::open(Path::new("container.hc"))?);
 let volume = atlas_veracrypt::open(source)?;
 let plain = volume.unlock_source(
-    &atlas_veracrypt::Credentials { password: b"...", pim: 0, keyfiles: &[] },
-    &atlas_veracrypt::Options::default(),
+    &Credentials { password: b"correct horse", pim: 0, keyfiles: &[] },
+    &Options::default(),
 )?;
+// `plain` is a `BlockSource` of the decrypted data: hand it to a file system reader.
+println!("{} bytes of plain data", plain.len());
+# Ok::<(), atlas_fs_core::error::Error>(())
 ```
-
-Part of [Disk Atlas](https://disk-atlas.julianloy.com). GPL-3.0-or-later.
 
 ## Install
 
