@@ -38,4 +38,22 @@ atlas-veracrypt = "26.1.1-a"
 ```
 
 Versions follow `26.MAJOR.MINOR-STAGE`: the year, the major and minor version, and a stage letter (`a` alpha, `b` beta, `s` stable). Cargo treats a stage suffix as a pre-release, so name the version exactly as above.
+## Capabilities
 
+<!-- capabilities:veracrypt -->
+**VeraCrypt and TrueCrypt** (layer)
+
+| Feature | Read | Write |
+|---|---|---|
+| Password unlock | generated images (`release:VeraCrypt`): veracrypt --mount opens the same containers | - |
+| Encryption | generated images (`release:VeraCrypt`): five hashes, cascades, hidden volumes | - |
+| System-encrypted drives | generated images (`release:VeraCrypt system`) | generated images (`release:VeraCrypt system`): 345 cuts, all clean |
+| Serpent and Twofish TrueCrypt | partial: read back only; no outside check | - |
+| Overwrite | - | generated images (`release:VeraCrypt`): 23 containers written and opened by VeraCrypt |
+| Crash safety | - | generated images (`release:VeraCrypt`): 1,483 cuts |
+| Create new | - | not supported: creating a container is disk management (P4) |
+
+Limits and unsupported features:
+
+- Fuzz inputs are at most 11 bytes, bound by key derivation.
+<!-- /capabilities:veracrypt -->

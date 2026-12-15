@@ -468,3 +468,6 @@ impl VeraCrypt {
         None
     }
 }
+
+mod capabilities;
+pub use capabilities::CAPABILITIES;
