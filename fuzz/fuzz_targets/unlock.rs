@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use atlas_fs_core::io::block::{BlockSource, MemSource};
-use atlas_veracrypt::{Credentials, Options};
+use atlas_veracrypt::{Credentials, Family, Options};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -19,10 +19,13 @@ fuzz_target!(|data: &[u8]| {
     };
     let credentials = Credentials {
         password: b"atlas-test",
-        pim: 1,
+        pim: 0,
         keyfiles: &[],
     };
     let options = Options {
+        // TrueCrypt's counts are fixed (1000 and 2000) and cheap; VeraCrypt's start at 15000 + 1000 x PIM,
+        // which would make every run slow. The header parsing, the cipher cascades and the checks are the same.
+        family: Some(Family::TrueCrypt),
         max_iterations: 2_000,
         ..Options::default()
     };
