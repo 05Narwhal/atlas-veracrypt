@@ -471,3 +471,36 @@ impl VeraCrypt {
 
 mod capabilities;
 pub use capabilities::CAPABILITIES;
+
+/// For the fuzz target `header`, not part of the API: makes `raw` (any bytes) into a decrypted header
+/// of each family the way a valid volume has it (right magic, both CRCs) and parses it, so the fuzzer
+/// reaches the field reads without a key derivation (an unlock run costs about half a second). Returns
+/// how many of the two families took it.
+#[doc(hidden)]
+#[must_use]
+pub fn fuzz_header(raw: &[u8]) -> usize {
+    let mut h = vec![0u8; header::HEADER];
+    let n = raw.len().min(h.len());
+    h[..n].copy_from_slice(&raw[..n]);
+    let mut taken = 0;
+    for family in [Family::VeraCrypt, Family::TrueCrypt] {
+        h[64..68].copy_from_slice(&family.magic());
+        let keys = kdf::crc32(&h[header::KEYS_AT..header::KEYS_AT + header::KEYS_LEN]);
+        h[72..76].copy_from_slice(&keys.to_be_bytes());
+        let fields = kdf::crc32(&h[64..252]);
+        h[252..256].copy_from_slice(&fields.to_be_bytes());
+        if header::parse(&h, family).is_some() {
+            taken += 1;
+        }
+    }
+    taken
+}
+
+#[cfg(test)]
+mod fuzz_header_tests {
+    #[test]
+    fn any_bytes_become_a_header_both_families_take() {
+        assert_eq!(super::fuzz_header(&[]), 2);
+        assert_eq!(super::fuzz_header(&[0xff; 700]), 2);
+    }
+}
