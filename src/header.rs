@@ -8,7 +8,9 @@ use crate::kdf::crc32;
 /// Which family a header belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
+    /// A VeraCrypt volume (header magic `VERA`).
     VeraCrypt,
+    /// A TrueCrypt volume (header magic `TRUE`).
     TrueCrypt,
 }
 

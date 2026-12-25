@@ -10,12 +10,17 @@ use zeroize::Zeroizing;
 /// The pseudo-random function (HMAC over this hash) of the header key derivation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Prf {
+    /// HMAC-SHA-512.
     Sha512,
+    /// HMAC-Whirlpool.
     Whirlpool,
+    /// HMAC-SHA-256.
     Sha256,
+    /// HMAC-BLAKE2s-256.
     Blake2s,
+    /// HMAC-Streebog (512 bits).
     Streebog,
-    /// TrueCrypt's.
+    /// HMAC-RIPEMD-160, used by TrueCrypt.
     Ripemd160,
     /// Argon2id (VeraCrypt 1.26.8 and later; not for system encryption). Its "iteration count" is the PIM.
     Argon2,

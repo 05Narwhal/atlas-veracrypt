@@ -14,10 +14,15 @@ type B = Block<aes::Aes256>;
 /// One of the five ciphers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cipher {
+    /// AES-256.
     Aes,
+    /// Serpent with a 256-bit key.
     Serpent,
+    /// Twofish with a 256-bit key.
     Twofish,
+    /// Camellia-256.
     Camellia,
+    /// Kuznyechik, the GOST R 34.12-2015 cipher.
     Kuznyechik,
 }
 

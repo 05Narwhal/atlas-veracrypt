@@ -6,6 +6,7 @@
 //! [`open`] takes the bytes of the volume; [`VeraCrypt::unlock_source`] tries the header at the start (a normal
 //! volume) and the one at 64 KiB (a hidden volume) with every PRF and every cipher and cascade of VeraCrypt (and of
 //! TrueCrypt), and gives a [`Decrypted`] [`BlockSource`] for the file system inside.
+#![doc = include_str!("../docs/guide.md")]
 
 use std::sync::Arc;
 
@@ -33,14 +34,16 @@ pub const HEADER_REGION: u64 = 131_072;
 
 /// Where a system-encryption header is: the last 512 bytes of the first 63-sector track of the drive (sector 62;
 /// VeraCrypt's volume-format documentation says "the last 512 bytes of the first logical drive track", and
-/// `veracrypt --mount-options=system` reads this sector of a 512-byte-sector drive image, measured by Y4 C5).
+/// `veracrypt --mount-options=system` reads this sector of a 512-byte-sector drive image).
 pub const SYSTEM_HEADER_AT: u64 = 62 * 512;
 
 /// What the person gives: password, PIM and keyfiles (their bytes).
 pub struct Credentials<'a> {
+    /// The password bytes, as they were typed.
     pub password: &'a [u8],
-    /// 0: VeraCrypt's default.
+    /// The personal iterations multiplier; 0: VeraCrypt's default.
     pub pim: u32,
+    /// The contents of each keyfile; empty when none is used.
     pub keyfiles: &'a [&'a [u8]],
 }
 
@@ -68,7 +71,9 @@ const DEFAULT_MAX_ITERATIONS: u32 = 10_000_000;
 /// What was unlocked.
 #[derive(Clone, Debug)]
 pub struct Info {
+    /// Whether the header is a VeraCrypt or a TrueCrypt one.
     pub family: Family,
+    /// The hash of the header key derivation that opened it.
     pub prf: Prf,
     /// The cipher or the cascade, VeraCrypt's way of writing it.
     pub cipher: String,
@@ -78,7 +83,9 @@ pub struct Info {
     pub system: bool,
     /// Opened by a backup header.
     pub backup: bool,
+    /// The version number of the header format.
     pub version: u16,
+    /// The sector size of the volume in bytes; 512 when the header does not say.
     pub sector_size: u32,
 }
 

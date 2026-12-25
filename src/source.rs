@@ -134,8 +134,7 @@ impl BlockSource for Decrypted {
 
 impl BlockTarget for Decrypted {
     /// Encrypts and writes `buf`. A unit the range covers only in part is read, decrypted, patched and written
-    /// back whole, with nothing held between the read and the write: **one writer at a time** (the file system
-    /// writers of Disk Atlas each serialise their device writes behind one lock).
+    /// back whole, with nothing held between the read and the write: **one writer at a time**.
     fn write_at(&self, offset: u64, buf: &[u8]) -> Result<()> {
         let Some(target) = &self.target else {
             return Err(Error::ReadOnly {
