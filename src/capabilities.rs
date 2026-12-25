@@ -28,7 +28,8 @@ const VERACRYPT_WRITE: &[Cell] = &[
     Cell::new(F::CrashSafety, L::GeneratedImages)
         .proof("release:VeraCrypt")
         .note("1,483 cuts"),
-    Cell::new(F::CreateNew, L::NotSupported).note("creating a container is disk management (P4)"),
+    Cell::new(F::CreateNew, L::NotSupported)
+        .note("creating a container is disk management, which this crate does not do"),
 ];
 
 /// What this crate reads and writes, per feature, and how each is known.

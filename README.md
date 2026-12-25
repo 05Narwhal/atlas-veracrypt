@@ -52,7 +52,7 @@ Versions follow `26.MAJOR.MINOR-STAGE`: the year, the major and minor version, a
 | Serpent and Twofish TrueCrypt | partial: read back only; no outside check | - |
 | Overwrite | - | generated images (`release:VeraCrypt`): 23 containers written and opened by VeraCrypt |
 | Crash safety | - | generated images (`release:VeraCrypt`): 1,483 cuts |
-| Create new | - | not supported: creating a container is disk management (P4) |
+| Create new | - | not supported: creating a container is disk management, which this crate does not do |
 
 Limits and unsupported features:
 
